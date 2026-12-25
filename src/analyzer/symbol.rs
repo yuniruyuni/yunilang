@@ -83,7 +83,7 @@ pub enum BorrowKind {
 #[derive(Debug, Default)]
 pub struct Scope {
     symbols: HashMap<String, Symbol>,
-    types: HashMap<String, TypeInfo>,
+    pub(super) types: HashMap<String, TypeInfo>,
     parent: Option<Box<Scope>>,
 }
 

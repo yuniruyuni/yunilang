@@ -22,6 +22,7 @@ mod basic;
 
 /// セマンティック解析器
 pub struct SemanticAnalyzer {
+    loop_depth: usize,
     /// スコープスタック
     pub scope_stack: Vec<Scope>,
     /// 型チェッカー
@@ -47,6 +48,7 @@ impl Default for SemanticAnalyzer {
 impl SemanticAnalyzer {
     pub fn new() -> Self {
         Self {
+            loop_depth: 0,
             scope_stack: vec![Scope::new()],
             type_checker: TypeChecker::new(),
             imports: HashMap::new(),

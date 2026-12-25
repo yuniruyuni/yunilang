@@ -55,25 +55,23 @@ fn (p: &Point) private_method() {
     let ast = assert_parse_success(source);
     assert_eq!(ast.items.len(), 3);
     
-    if let Item::Function(ref func) = ast.items[1] {
-        assert_eq!(func.name, "add");
-        assert!(func.is_public);
-        // メソッドであることを確認（最初のパラメータがレシーバー）
-        assert!(func.params.len() >= 1);
-        assert!(func.params[0].name == "p1");
-    } else {
-        panic!("Expected function (method)");
-    }
-    
-    if let Item::Function(ref func) = ast.items[2] {
-        assert_eq!(func.name, "private_method");
-        assert!(!func.is_public);
-        // メソッドであることを確認（最初のパラメータがレシーバー）
-        assert!(func.params.len() >= 1);
-        assert!(func.params[0].name == "p");
-    } else {
-        panic!("Expected function (method)");
-    }
+    // メソッドのレシーバーは通常の引数とは別に保持される。
+    let Item::Method(add) = &ast.items[1] else {
+        panic!("公開メソッドが必要です");
+    };
+    assert_eq!(add.name, "add");
+    assert!(add.is_public);
+    assert_eq!(add.receiver.name.as_deref(), Some("p1"));
+    assert_eq!(add.params.len(), 1);
+    assert_eq!(add.params[0].name, "p2");
+
+    let Item::Method(private) = &ast.items[2] else {
+        panic!("非公開メソッドが必要です");
+    };
+    assert_eq!(private.name, "private_method");
+    assert!(!private.is_public);
+    assert_eq!(private.receiver.name.as_deref(), Some("p"));
+    assert!(private.params.is_empty());
 }
 
 #[test]

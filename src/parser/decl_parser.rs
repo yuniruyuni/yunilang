@@ -200,7 +200,7 @@ impl Parser {
     }
 
     /// 構造体定義を解析（`struct Name { ... }` 構文）
-    fn parse_struct_def(&mut self) -> ParseResult<StructDef> {
+    pub(super) fn parse_struct_def(&mut self) -> ParseResult<StructDef> {
         self.expect(Token::Struct)?;
         let name = self.expect_identifier()?;
         
@@ -229,6 +229,23 @@ impl Parser {
         self.parse_enum_body(name, type_params)
     }
 
+    /// 名前付きの単一戻り値はタプルではなく、指定された型を返す。
+    fn parse_return_type(&mut self) -> ParseResult<Type> {
+        if self.check(&Token::LeftParen)
+            && matches!(self.peek_ahead(1), Some(Token::Identifier(_)))
+            && self.peek_ahead(2) == Some(&Token::Colon)
+        {
+            self.advance();
+            self.expect_identifier()?;
+            self.expect(Token::Colon)?;
+            let ty = self.parse_type()?;
+            self.expect(Token::RightParen)?;
+            Ok(ty)
+        } else {
+            self.parse_type()
+        }
+    }
+
     /// 関数宣言を解析（可視性修飾子付き）
     fn parse_function_decl_with_visibility(&mut self, is_public: bool) -> ParseResult<FunctionDecl> {
         let start = self.current_span().start;
@@ -250,7 +267,7 @@ impl Parser {
 
         // 戻り値型
         let return_type = if self.match_token(&Token::Colon) {
-            Some(Box::new(self.parse_type()?))
+            Some(Box::new(self.parse_return_type()?))
         } else {
             None
         };
@@ -320,7 +337,7 @@ impl Parser {
 
         // 戻り値型
         let return_type = if self.match_token(&Token::Colon) {
-            Some(Box::new(self.parse_type()?))
+            Some(Box::new(self.parse_return_type()?))
         } else {
             None
         };
@@ -410,12 +427,17 @@ impl Parser {
         loop {
             let constraint_start = self.current_span().start;
             let target = self.expect_identifier()?;
-            self.expect(Token::Colon)?;
+            let separator = if self.match_token(&Token::Assign) {
+                Token::Or
+            } else {
+                self.expect(Token::Colon)?;
+                Token::Plus
+            };
 
             let mut sources = Vec::new();
             sources.push(self.expect_identifier()?);
 
-            while self.match_token(&Token::Plus) {
+            while self.match_token(&separator) {
                 sources.push(self.expect_identifier()?);
             }
 

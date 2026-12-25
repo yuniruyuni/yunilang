@@ -21,13 +21,33 @@ impl<'ctx> CodeGenerator<'ctx> {
             }
         }
 
-        self.scope_manager.pop_scope();
+        self.exit_block_scope(&block.statements);
         Ok(())
+    }
+
+    pub(crate) fn exit_block_scope(&mut self, statements: &[Statement]) {
+        self.scope_manager.pop_scope();
+        for stmt in statements {
+            if let Statement::Struct(def) = stmt {
+                self.type_manager.remove_struct(&def.name);
+                self.struct_info.remove(&def.name);
+            }
+        }
     }
 
     /// 文をコンパイル
     pub fn compile_statement(&mut self, stmt: &Statement) -> YuniResult<()> {
         match stmt {
+            Statement::Struct(def) => self.process_struct_definition(def),
+            Statement::Break(span) => {
+                let ctx = self.loop_context.last().ok_or_else(|| {
+                    YuniError::Codegen(CodegenError::InvalidType {
+                        message: "ループ外の break です".into(), span: *span,
+                    })
+                })?;
+                self.builder.build_unconditional_branch(ctx.break_block)?;
+                Ok(())
+            }
             Statement::Let(let_stmt) => self.compile_let_statement(let_stmt),
             Statement::Assignment(assign) => self.compile_assignment(assign),
             Statement::Expression(expr) => {
@@ -238,7 +258,13 @@ impl<'ctx> CodeGenerator<'ctx> {
 
         // ボディをコンパイル
         self.builder.position_at_end(body_block);
-        self.compile_block(&while_stmt.body)?;
+        self.loop_context.push(super::code_generator::BreakableContext {
+            continue_block: cond_block,
+            break_block: exit_block,
+        });
+        let result = self.compile_block(&while_stmt.body);
+        self.loop_context.pop();
+        result?;
         if !self.current_block_has_terminator() {
             self.builder.build_unconditional_branch(cond_block)?;
         }
@@ -293,7 +319,13 @@ impl<'ctx> CodeGenerator<'ctx> {
 
         // ボディをコンパイル
         self.builder.position_at_end(body_block);
-        self.compile_block(&for_stmt.body)?;
+        self.loop_context.push(super::code_generator::BreakableContext {
+            continue_block: update_block,
+            break_block: exit_block,
+        });
+        let result = self.compile_block(&for_stmt.body);
+        self.loop_context.pop();
+        result?;
         if !self.current_block_has_terminator() {
             self.builder.build_unconditional_branch(update_block)?;
         }
@@ -328,11 +360,12 @@ impl<'ctx> CodeGenerator<'ctx> {
     /// エントリブロックにallocaを作成
     pub fn create_entry_block_alloca(&self, name: &str, ty: &Type) -> YuniResult<inkwell::values::PointerValue<'ctx>> {
         let builder = self.context.create_builder();
-        let function = self.current_function
+        let function = self.builder.get_insert_block().and_then(|block| block.get_parent())
+            .or(self.current_function)
             .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
-                message: "No current function".to_string()
+                message: "関数内に格納先を確保できません".into(),
             }))?;
-        
+
         let entry = function.get_first_basic_block().unwrap();
         match entry.get_first_instruction() {
             Some(first_instr) => builder.position_before(&first_instr),

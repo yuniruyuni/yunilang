@@ -34,6 +34,10 @@ impl<'ctx> TypeManager<'ctx> {
         self.types.insert(name, struct_type);
     }
     
+    pub(crate) fn remove_struct(&mut self, name: &str) {
+        self.types.remove(name);
+    }
+
     /// 構造体型を取得
     pub fn get_struct(&self, name: &str) -> Option<StructType<'ctx>> {
         self.types.get(name).copied()
@@ -44,6 +48,10 @@ impl<'ctx> TypeManager<'ctx> {
         self.types.contains_key(name)
     }
     
+    pub fn has_enum(&self, name: &str) -> bool {
+        self.enum_types.contains_key(name)
+    }
+
     /// Enum型を登録（i32として表現）
     pub fn register_enum(&mut self, name: String, enum_type: inkwell::types::IntType<'ctx>) {
         self.enum_types.insert(name, enum_type.into());

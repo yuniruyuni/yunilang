@@ -200,7 +200,7 @@ impl Parser {
                 }
             }
             // タプルライクフィールド: Enum::Variant(args)
-            else if self.check(&Token::LeftParen) {
+            if self.check(&Token::LeftParen) {
                 self.advance();
                 let args = self.parse_arguments()?;
                 self.expect(Token::RightParen)?;

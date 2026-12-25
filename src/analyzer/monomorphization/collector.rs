@@ -113,6 +113,7 @@ impl Monomorphizer {
                 }
                 self.collect_instantiations_in_block(&for_stmt.body, type_params)?;
             }
+            Statement::Break(_) | Statement::Struct(_) => {}
             Statement::Block(block) => {
                 self.collect_instantiations_in_block(block, type_params)?;
             }

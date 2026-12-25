@@ -10,6 +10,12 @@ impl<'ctx> CodeGenerator<'ctx> {
     /// 参照式をコンパイル
     pub fn compile_reference_expr(&mut self, ref_expr: &ReferenceExpr) -> YuniResult<BasicValueEnum<'ctx>> {
         match ref_expr.expr.as_ref() {
+            Expression::Identifier(id) => self.scope_manager.lookup(&id.name)
+                .map(|symbol| symbol.ptr.into())
+                .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
+                    name: id.name.clone(),
+                    span: id.span,
+                })),
             // フィールドへの参照
             Expression::Field(field) => self.compile_field_reference(field).map(Into::into),
             

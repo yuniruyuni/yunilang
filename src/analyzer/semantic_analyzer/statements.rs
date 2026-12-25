@@ -26,9 +26,28 @@ impl SemanticAnalyzer {
         Ok(returns)
     }
 
+    fn analyze_nested_block(&mut self, block: &Block) -> AnalysisResult<bool> {
+        self.enter_scope();
+        let result = self.analyze_block(block);
+        self.exit_scope();
+        result
+    }
+
     /// 文を解析
     pub fn analyze_statement(&mut self, stmt: &Statement) -> AnalysisResult<bool> {
         match stmt {
+            Statement::Struct(def) => {
+                if self.type_checker.has_type(&def.name) {
+                    return Err(AnalysisError::DuplicateType { name: def.name.clone(), span: def.span });
+                }
+                self.collect_struct_definition(def)?;
+                Ok(false)
+            }
+            Statement::Break(span) if self.loop_depth == 0 => Err(AnalysisError::InvalidOperation {
+                message: "ループの外では break を使えません".into(),
+                span: *span,
+            }),
+            Statement::Break(_) => Ok(false),
             Statement::Let(let_stmt) => self.analyze_let_statement(let_stmt),
             Statement::Assignment(assign) => self.analyze_assignment(assign),
             Statement::Return(ret) => self.analyze_return_statement(ret),
@@ -39,12 +58,7 @@ impl SemanticAnalyzer {
                 self.analyze_expression(expr)?;
                 Ok(false)
             }
-            Statement::Block(block) => {
-                self.enter_scope();
-                let returns = self.analyze_block(block)?;
-                self.exit_scope();
-                Ok(returns)
-            }
+            Statement::Block(block) => self.analyze_nested_block(block),
         }
     }
 
@@ -148,12 +162,12 @@ impl SemanticAnalyzer {
         }
         
         // then節の解析
-        let then_returns = self.analyze_block(&if_stmt.then_branch)?;
+        let then_returns = self.analyze_nested_block(&if_stmt.then_branch)?;
         
         // else節の解析（存在する場合）
         let else_returns = if let Some(ref else_branch) = if_stmt.else_branch {
             match else_branch {
-                ElseBranch::Block(block) => self.analyze_block(block)?,
+                ElseBranch::Block(block) => self.analyze_nested_block(block)?,
                 ElseBranch::If(if_stmt) => self.analyze_if_statement(if_stmt)?,
             }
         } else {
@@ -177,7 +191,10 @@ impl SemanticAnalyzer {
         }
         
         // ループ本体の解析
-        self.analyze_block(&while_stmt.body)?;
+        self.loop_depth += 1;
+        let result = self.analyze_nested_block(&while_stmt.body);
+        self.loop_depth -= 1;
+        result?;
         
         // while文は必ずしもreturnしない（条件がfalseの場合実行されない可能性）
         Ok(false)
@@ -206,7 +223,10 @@ impl SemanticAnalyzer {
         }
         
         // ループ本体の解析
-        self.analyze_block(&for_stmt.body)?;
+        self.loop_depth += 1;
+        let result = self.analyze_nested_block(&for_stmt.body);
+        self.loop_depth -= 1;
+        result?;
         
         // update式の解析（存在する場合）
         if let Some(ref update) = for_stmt.update {

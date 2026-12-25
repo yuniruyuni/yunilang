@@ -28,7 +28,8 @@ impl<'ctx> CodeGenerator<'ctx> {
         let element_type = compiled_elements[0].get_type();
         
         // 配列をヒープに割り当て（動的配列として実装）
-        let array_size = self.context.i64_type().const_int(array.elements.len() as u64, false);
+        let len = array.repeat.map(u64::from).unwrap_or(array.elements.len() as u64);
+        let array_size = self.context.i64_type().const_int(len, false);
         let element_size = element_type.size_of().unwrap();
         let total_size = self.builder.build_int_mul(array_size, element_size, "array_total_size")?;
         
@@ -55,6 +56,34 @@ impl<'ctx> CodeGenerator<'ctx> {
             element_type.ptr_type(AddressSpace::default()),
             "typed_array_ptr"
         )?;
+
+        // 反復回数に比例して構文木や命令数を増やさず、初期値を複製する。
+        if array.repeat.is_some() {
+            let entry = self.builder.get_insert_block().unwrap();
+            let function = entry.get_parent().unwrap();
+            let test = self.context.append_basic_block(function, "repeat.test");
+            let body = self.context.append_basic_block(function, "repeat.body");
+            let end = self.context.append_basic_block(function, "repeat.end");
+            self.builder.build_unconditional_branch(test)?;
+            self.builder.position_at_end(test);
+            let i64_ty = self.context.i64_type();
+            let phi = self.builder.build_phi(i64_ty, "index")?;
+            let index = phi.as_basic_value().into_int_value();
+            let more = self.builder.build_int_compare(
+                inkwell::IntPredicate::ULT, index, array_size, "more",
+            )?;
+            self.builder.build_conditional_branch(more, body, end)?;
+            self.builder.position_at_end(body);
+            let ptr = unsafe {
+                self.builder.build_gep(element_type, typed_array_ptr, &[index], "element")?
+            };
+            self.builder.build_store(ptr, compiled_elements[0])?;
+            let next = self.builder.build_int_add(index, i64_ty.const_int(1, false), "next")?;
+            self.builder.build_unconditional_branch(test)?;
+            phi.add_incoming(&[(&i64_ty.const_zero(), entry), (&next, body)]);
+            self.builder.position_at_end(end);
+            return Ok(typed_array_ptr.into());
+        }
 
         // 各要素を配列にコピー
         for (i, element_value) in compiled_elements.into_iter().enumerate() {

@@ -10,6 +10,7 @@ use super::{ParseError, ParseResult};
 pub struct Parser {
     pub(super) tokens: Vec<TokenWithPosition>,
     pub(super) current: usize,
+    pub(super) type_params: Vec<String>,
 }
 
 impl Parser {
@@ -19,7 +20,7 @@ impl Parser {
             .into_iter()
             .filter(|t| !matches!(t.token, Token::Newline))
             .collect();
-        Self { tokens, current: 0 }
+        Self { tokens, current: 0, type_params: Vec::new() }
     }
 
     /// 完全なプログラムを解析
@@ -33,6 +34,7 @@ impl Parser {
         // トップレベルアイテムを解析
         let mut items = Vec::new();
         while !self.is_at_end() {
+            self.type_params.clear();
             items.push(self.parse_item()?);
         }
 

@@ -7,163 +7,155 @@ use inkwell::values::BasicValueEnum;
 use crate::codegen::code_generator::CodeGenerator;
 
 impl<'ctx> CodeGenerator<'ctx> {
-    /// 整数型のmatch式をコンパイル
-    pub fn compile_integer_match(
+    /// 各パターンとガードを宣言順に試し、成功した枝の値だけを合流させる。
+    pub(super) fn compile_primitive_match(
         &mut self,
-        scrutinee_value: BasicValueEnum<'ctx>,
-        match_expr: &MatchExpr,
-        arm_blocks: &[inkwell::basic_block::BasicBlock<'ctx>],
-        default_block: inkwell::basic_block::BasicBlock<'ctx>,
-        after_match_block: inkwell::basic_block::BasicBlock<'ctx>,
-        result_alloca: inkwell::values::PointerValue<'ctx>,
-    ) -> YuniResult<()> {
-        let int_value = scrutinee_value.into_int_value();
-        
-        // switch文を作成
-        let cases: Vec<(inkwell::values::IntValue, inkwell::basic_block::BasicBlock)> = match_expr.arms.iter().enumerate()
-            .filter_map(|(i, arm)| {
-                match &arm.pattern {
-                    Pattern::Literal(LiteralPattern::Integer(value)) => {
-                        let case_value = int_value.get_type().const_int(*value as u64, *value < 0);
-                        Some((case_value, arm_blocks[i]))
-                    }
-                    _ => None,
+        value: BasicValueEnum<'ctx>,
+        ty: Type,
+        expr: &MatchExpr,
+    ) -> YuniResult<BasicValueEnum<'ctx>> {
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or_else(|| {
+                YuniError::Codegen(CodegenError::Internal {
+                    message: "match の生成先がありません".into(),
+                })
+            })?;
+        let end = self.context.append_basic_block(function, "match.end");
+        let mut incoming = Vec::new();
+        for arm in &expr.arms {
+            let next = self.context.append_basic_block(function, "match.next");
+            let body = self.context.append_basic_block(function, "match.arm");
+            let condition = match (&arm.pattern, value) {
+                (Pattern::Literal(LiteralPattern::Integer(n)), BasicValueEnum::IntValue(v))
+                    if ty != Type::Bool =>
+                {
+                    Some(self.builder.build_int_compare(
+                        inkwell::IntPredicate::EQ,
+                        v,
+                        v.get_type().const_int(*n as u64, *n < 0),
+                        "eq",
+                    )?)
                 }
-            })
-            .collect();
-        
-        self.builder.build_switch(int_value, default_block, &cases)?;
-        
-        // ワイルドカードがあればデフォルトブロックからそのアームへ分岐する。
-        self.builder.position_at_end(default_block);
-        if let Some(i) = match_expr.arms.iter()
-            .position(|arm| matches!(arm.pattern, Pattern::Wildcard))
-        {
-            self.builder.build_unconditional_branch(arm_blocks[i])?;
-        } else {
-            self.compile_panic("Unmatched pattern in match expression")?;
-        }
-
-        // 各アームのコードを生成
-        for (i, arm) in match_expr.arms.iter().enumerate() {
-            self.builder.position_at_end(arm_blocks[i]);
-            
-            // ガード条件がある場合はチェック
-            if let Some(guard) = &arm.guard {
-                let guard_value = self.compile_expression(guard)?;
-                let guard_bool = guard_value.into_int_value();
-                
-                let guard_true_block = self.context.append_basic_block(
-                    arm_blocks[i].get_parent().unwrap(),
-                    &format!("guard_true_{}", i)
-                );
-                
-                self.builder.build_conditional_branch(guard_bool, guard_true_block, default_block)?;
-                self.builder.position_at_end(guard_true_block);
-            }
-            
-            // アームの式をコンパイル
-            let arm_value = self.compile_expression(&arm.expr)?;
-            self.builder.build_store(result_alloca, arm_value)?;
-            self.builder.build_unconditional_branch(after_match_block)?;
-        }
-        
-        Ok(())
-    }
-
-    /// Bool型のmatch式をコンパイル
-    pub fn compile_bool_match(
-        &mut self,
-        scrutinee_value: BasicValueEnum<'ctx>,
-        match_expr: &MatchExpr,
-        arm_blocks: &[inkwell::basic_block::BasicBlock<'ctx>],
-        default_block: inkwell::basic_block::BasicBlock<'ctx>,
-        after_match_block: inkwell::basic_block::BasicBlock<'ctx>,
-        result_alloca: inkwell::values::PointerValue<'ctx>,
-    ) -> YuniResult<()> {
-        let bool_value = scrutinee_value.into_int_value();
-        
-        // true用とfalse用のブロックを用意
-        let mut true_block = None;
-        let mut false_block = None;
-        
-        for (i, arm) in match_expr.arms.iter().enumerate() {
-            match &arm.pattern {
-                Pattern::Literal(LiteralPattern::Bool(value)) => {
-                    if *value {
-                        true_block = Some(arm_blocks[i]);
+                (Pattern::Literal(LiteralPattern::Bool(b)), BasicValueEnum::IntValue(v))
+                    if ty == Type::Bool =>
+                {
+                    Some(if *b {
+                        v
                     } else {
-                        false_block = Some(arm_blocks[i]);
-                    }
+                        self.builder.build_not(v, "not")?
+                    })
                 }
-                Pattern::Wildcard => {
-                    // ワイルドカードは両方のケースに使用
-                    if true_block.is_none() {
-                        true_block = Some(arm_blocks[i]);
-                    }
-                    if false_block.is_none() {
-                        false_block = Some(arm_blocks[i]);
-                    }
+                (Pattern::Literal(LiteralPattern::String(s)), _) if ty == Type::String => {
+                    let lit = self.compile_string_literal(&StringLit {
+                        value: s.clone(),
+                        span: expr.span,
+                    })?;
+                    let eq = self
+                        .runtime_manager
+                        .get_function("yuni_string_eq")
+                        .ok_or_else(|| {
+                            YuniError::Codegen(CodegenError::Undefined {
+                                name: "yuni_string_eq".into(),
+                                span: expr.span,
+                            })
+                        })?;
+                    Some(
+                        self.builder
+                            .build_call(eq, &[value.into(), lit.into()], "eq")?
+                            .try_as_basic_value()
+                            .basic()
+                            .unwrap()
+                            .into_int_value(),
+                    )
                 }
-                _ => {}
+                (Pattern::Wildcard | Pattern::Identifier(..), _) => None,
+                _ => {
+                    return Err(YuniError::Codegen(CodegenError::InvalidType {
+                        message: "パターンと対象の型が一致しません".into(),
+                        span: expr.span,
+                    }))
+                }
+            };
+            if let Some(test) = condition {
+                self.builder.build_conditional_branch(test, body, next)?;
+            } else {
+                self.builder.build_unconditional_branch(body)?;
             }
-        }
-        
-        // 分岐
-        if let (Some(true_b), Some(false_b)) = (true_block, false_block) {
-            self.builder.build_conditional_branch(bool_value, true_b, false_b)?;
-        } else {
-            return Err(YuniError::Codegen(CodegenError::InvalidType {
-                message: "Incomplete bool match".to_string(),
-                span: match_expr.span,
-            }));
-        }
-        
-        // 各アームのコードを生成
-        for (i, arm) in match_expr.arms.iter().enumerate() {
-            self.builder.position_at_end(arm_blocks[i]);
-            
-            // ガード条件がある場合はチェック
-            if let Some(guard) = &arm.guard {
-                let guard_value = self.compile_expression(guard)?;
-                let guard_bool = guard_value.into_int_value();
-                
-                let guard_true_block = self.context.append_basic_block(
-                    arm_blocks[i].get_parent().unwrap(),
-                    &format!("guard_true_{}", i)
-                );
-                
-                self.builder.build_conditional_branch(guard_bool, guard_true_block, default_block)?;
-                self.builder.position_at_end(guard_true_block);
+            self.builder.position_at_end(body);
+            self.scope_manager.push_scope();
+            let result = (|| {
+                if let Pattern::Identifier(name, mutable) = &arm.pattern {
+                    let ptr = self.create_entry_block_alloca(name, &ty)?;
+                    self.builder.build_store(ptr, value)?;
+                    self.scope_manager
+                        .define_variable(name.clone(), ptr, ty.clone(), *mutable);
+                }
+                if let Some(guard) = &arm.guard {
+                    let test = self.compile_expression(guard)?.into_int_value();
+                    let pass = self.context.append_basic_block(function, "match.pass");
+                    self.builder.build_conditional_branch(test, pass, next)?;
+                    self.builder.position_at_end(pass);
+                }
+                self.compile_expression(&arm.expr)
+            })();
+            self.scope_manager.pop_scope();
+            let result = result?;
+            if !self.current_block_has_terminator() {
+                incoming.push((result, self.builder.get_insert_block().unwrap()));
+                self.builder.build_unconditional_branch(end)?;
             }
-            
-            // アームの式をコンパイル
-            let arm_value = self.compile_expression(&arm.expr)?;
-            self.builder.build_store(result_alloca, arm_value)?;
-            self.builder.build_unconditional_branch(after_match_block)?;
+            self.builder.position_at_end(next);
         }
-        
-        // デフォルトブロック
-        self.builder.position_at_end(default_block);
-        self.compile_panic("Unmatched pattern in match expression")?;
-        
-        Ok(())
+        self.compile_panic("一致するパターンがありません")?;
+        self.builder.position_at_end(end);
+        let result_type = incoming
+            .first()
+            .ok_or_else(|| {
+                YuniError::Codegen(CodegenError::InvalidType {
+                    message: "match に分岐がありません".into(),
+                    span: expr.span,
+                })
+            })?
+            .0
+            .get_type();
+        let phi = self.builder.build_phi(result_type, "match.result")?;
+        for (result, block) in incoming {
+            if result.get_type() != result_type {
+                return Err(YuniError::Codegen(CodegenError::InvalidType {
+                    message: "match の分岐の型が一致しません".into(),
+                    span: expr.span,
+                }));
+            }
+            phi.add_incoming(&[(&result, block)]);
+        }
+        Ok(phi.as_basic_value())
     }
 
     /// パニックを生成
     pub fn compile_panic(&mut self, message: &str) -> YuniResult<()> {
-        let panic_msg = self.builder.build_global_string_ptr(message, "panic_msg")?.as_pointer_value();
-        
+        let panic_msg = self
+            .builder
+            .build_global_string_ptr(message, "panic_msg")?
+            .as_pointer_value();
+
         // yuni_panic関数を呼び出し
-        let panic_fn = self.runtime_manager.get_function("yuni_panic")
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: "yuni_panic".to_string(),
-                span: Span::dummy(),
-            }))?;
-        
-        self.builder.build_call(panic_fn, &[panic_msg.into()], "panic_call")?;
+        let panic_fn = self
+            .runtime_manager
+            .get_function("yuni_panic")
+            .ok_or_else(|| {
+                YuniError::Codegen(CodegenError::Undefined {
+                    name: "yuni_panic".to_string(),
+                    span: Span::dummy(),
+                })
+            })?;
+
+        self.builder
+            .build_call(panic_fn, &[panic_msg.into()], "panic_call")?;
         self.builder.build_unreachable()?;
-        
+
         Ok(())
     }
 }

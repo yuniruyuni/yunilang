@@ -9,7 +9,7 @@ use crate::analyzer::symbol::{TypeInfo, TypeKind, FunctionSignature};
 impl TypeChecker {
     /// 型を登録
     pub fn register_type(&mut self, type_info: TypeInfo) -> AnalysisResult<()> {
-        if self.types.contains_key(&type_info.name) {
+        if self.types.contains_key(&type_info.name) && !self.prelude.remove(&type_info.name) {
             return Err(AnalysisError::DuplicateType {
                 name: type_info.name.clone(),
                 span: type_info.span,

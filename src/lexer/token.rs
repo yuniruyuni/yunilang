@@ -34,6 +34,8 @@ pub enum Token {
     For,
     #[token("while")]
     While,
+    #[token("break")]
+    Break,
     #[token("return")]
     Return,
     #[token("lives")]
@@ -239,6 +241,7 @@ impl fmt::Display for Token {
             Token::Else => write!(f, "else"),
             Token::For => write!(f, "for"),
             Token::While => write!(f, "while"),
+            Token::Break => write!(f, "break"),
             Token::Return => write!(f, "return"),
             Token::Lives => write!(f, "lives"),
             Token::As => write!(f, "as"),
