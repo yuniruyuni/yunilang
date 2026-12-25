@@ -34,18 +34,16 @@ impl<'ctx> CodeGenerator<'ctx> {
         
         self.builder.build_switch(int_value, default_block, &cases)?;
         
-        // 各アームのパターンを処理
-        for (i, arm) in match_expr.arms.iter().enumerate() {
-            match &arm.pattern {
-                Pattern::Wildcard => {
-                    // ワイルドカードは最後のアームとして扱う
-                    self.builder.position_at_end(default_block);
-                    self.builder.build_unconditional_branch(arm_blocks[i])?;
-                }
-                _ => {}
-            }
+        // ワイルドカードがあればデフォルトブロックからそのアームへ分岐する。
+        self.builder.position_at_end(default_block);
+        if let Some(i) = match_expr.arms.iter()
+            .position(|arm| matches!(arm.pattern, Pattern::Wildcard))
+        {
+            self.builder.build_unconditional_branch(arm_blocks[i])?;
+        } else {
+            self.compile_panic("Unmatched pattern in match expression")?;
         }
-        
+
         // 各アームのコードを生成
         for (i, arm) in match_expr.arms.iter().enumerate() {
             self.builder.position_at_end(arm_blocks[i]);
@@ -69,10 +67,6 @@ impl<'ctx> CodeGenerator<'ctx> {
             self.builder.build_store(result_alloca, arm_value)?;
             self.builder.build_unconditional_branch(after_match_block)?;
         }
-        
-        // デフォルトブロック
-        self.builder.position_at_end(default_block);
-        self.compile_panic("Unmatched pattern in match expression")?;
         
         Ok(())
     }

@@ -116,6 +116,23 @@ mod tests {
     }
 
     #[test]
+    fn test_early_return_in_else_if_is_tail() {
+        let ir = compile_and_check_tail_call(r#"
+            package test
+            fn down(n: i32): i32 {
+                if n < 0 {
+                    return 0;
+                } else if n > 0 {
+                    return down(n - 1);
+                }
+                return n;
+            }
+            fn main() {}
+        "#).unwrap();
+        assert!(ir.contains("tail call i32 @down("));
+    }
+
+    #[test]
     fn test_non_tail_recursive() {
         let source = r#"
             package test

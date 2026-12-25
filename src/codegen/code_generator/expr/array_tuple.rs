@@ -203,7 +203,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             }
             Expression::Field(field_expr) => {
                 // フィールドアクセスへの代入
-                self.compile_field_assignment_expr(field_expr, value)?;
+                self.compile_field_assignment(field_expr, value)?;
             }
             Expression::Index(index_expr) => {
                 // インデックスアクセスへの代入
@@ -223,74 +223,6 @@ impl<'ctx> CodeGenerator<'ctx> {
         
         // 代入式は代入された値を返す（Rustと同様）
         Ok(value)
-    }
-    
-    /// フィールドへの代入式をコンパイル（ヘルパー）
-    fn compile_field_assignment_expr(&mut self, field_expr: &FieldExpr, value: BasicValueEnum<'ctx>) -> YuniResult<()> {
-        // オブジェクトのアドレスを取得
-        let object_ptr = match field_expr.object.as_ref() {
-            Expression::Identifier(id) => {
-                let symbol = self.scope_manager.lookup(&id.name)
-                    .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                        name: id.name.clone(),
-                        span: id.span,
-                    }))?;
-                symbol.ptr
-            }
-            _ => {
-                return Err(YuniError::Codegen(CodegenError::Unimplemented {
-                    feature: "ネストしたフィールドアクセスへの代入はまだ実装されていません".to_string(),
-                    span: field_expr.span,
-                }));
-            }
-        };
-        
-        // 構造体情報を取得
-        let struct_name = match field_expr.object.as_ref() {
-            Expression::Identifier(id) => {
-                let symbol = self.scope_manager.lookup(&id.name).unwrap();
-                match &symbol.ty {
-                    Type::UserDefined(name) => name.clone(),
-                    _ => return Err(YuniError::Codegen(CodegenError::InvalidType {
-                        message: "構造体型ではありません".to_string(),
-                        span: field_expr.span,
-                    })),
-                }
-            }
-            _ => unreachable!(),
-        };
-        
-        let struct_info = self.struct_info.get(&struct_name)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: struct_name.clone(),
-                span: field_expr.span,
-            }))?;
-        
-        let field_index = struct_info.field_indices.get(&field_expr.field)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: format!("{}.{}", struct_name, field_expr.field),
-                span: field_expr.span,
-            }))?;
-        
-        // フィールドポインタを取得
-        let struct_ty = Type::UserDefined(struct_name.clone());
-        let llvm_struct_type = self.type_manager.ast_type_to_llvm(&struct_ty)?;
-        let struct_type = match llvm_struct_type {
-            BasicTypeEnum::StructType(st) => st,
-            _ => return Err(YuniError::Codegen(CodegenError::Internal {
-                message: format!("構造体型 {} が見つかりません", struct_name),
-            })),
-        };
-        
-        let field_ptr = self.builder.build_struct_gep(
-            struct_type,
-            object_ptr,
-            *field_index,
-            &format!("{}_field_{}", struct_name, field_expr.field)
-        )?;
-        
-        self.builder.build_store(field_ptr, value)?;
-        Ok(())
     }
     
     /// インデックスへの代入式をコンパイル（ヘルパー）

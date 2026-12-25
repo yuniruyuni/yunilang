@@ -356,80 +356,9 @@ impl<'ctx> CodeGenerator<'ctx> {
 
     /// フィールド代入をコンパイル
     pub fn compile_field_assignment(&mut self, field_expr: &FieldExpr, value: BasicValueEnum<'ctx>) -> YuniResult<()> {
-        // オブジェクトの式をコンパイル（ポインタを取得）
-        let object_value = self.compile_expression(&field_expr.object)?;
-        
-        // オブジェクトの型を推論
-        let object_type = self.expression_type(&field_expr.object)?;
-        
-        // 構造体名を取得
-        let struct_name = match &object_type {
-            Type::UserDefined(name) => name.clone(),
-            Type::Reference(inner, _) => {
-                if let Type::UserDefined(name) = inner.as_ref() {
-                    name.clone()
-                } else {
-                    return Err(YuniError::Codegen(CodegenError::InvalidType {
-                        message: "Field assignment on non-struct type".to_string(),
-                        span: field_expr.span,
-                    }));
-                }
-            }
-            _ => {
-                return Err(YuniError::Codegen(CodegenError::InvalidType {
-                    message: "Field assignment on non-struct type".to_string(),
-                    span: field_expr.span,
-                }));
-            }
-        };
-        
-        // 構造体情報を取得
-        let struct_info = self.struct_info.get(&struct_name)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
-                message: format!("Struct info not found for {}", struct_name),
-            }))?;
-        
-        // フィールドのインデックスを取得
-        let field_index = struct_info.get_field_index(&field_expr.field)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: format!("{}.{}", struct_name, field_expr.field),
-                span: field_expr.span,
-            }))?;
-        
-        // オブジェクトがポインタであることを確認
-        match object_value {
-            BasicValueEnum::PointerValue(ptr_val) => {
-                // GEPを使ってフィールドのポインタを取得
-                let struct_type = self.type_manager.get_struct(&struct_name)
-                    .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
-                        message: format!("Struct type not found for {}", struct_name),
-                    }))?;
-                
-                let indices = [
-                    self.context.i32_type().const_zero(),
-                    self.context.i32_type().const_int(field_index as u64, false),
-                ];
-                
-                let field_ptr = unsafe {
-                    self.builder.build_in_bounds_gep(
-                        struct_type,
-                        ptr_val,
-                        &indices,
-                        &format!("{}_ptr", field_expr.field),
-                    )?
-                };
-                
-                // フィールドに値を格納
-                self.builder.build_store(field_ptr, value)?;
-                Ok(())
-            }
-            _ => {
-                Err(YuniError::Codegen(CodegenError::InvalidType {
-                    message: "Field assignment requires a pointer to struct".to_string(),
-                    span: field_expr.span,
-                }))
-            }
-        }
+        let field_ptr = self.compile_field_reference(field_expr)?;
+        self.builder.build_store(field_ptr, value)?;
+        Ok(())
     }
 
     /// インデックス代入をコンパイル

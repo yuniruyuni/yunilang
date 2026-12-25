@@ -146,8 +146,11 @@ impl<'ctx> CodeGenerator<'ctx> {
             );
         }
         
-        // 関数本体をコンパイル
-        self.compile_block(&func_decl.body)?;
+        // 解析と生成で同じ AST を使い、呼び出しのアドレスを関数外に持ち越さない。
+        self.tail_context.analyze_function(func_decl);
+        let result = self.compile_block(&func_decl.body);
+        self.tail_context.tail_calls.clear();
+        result?;
         
         // 明示的なreturnがない場合の処理
         if !self.current_block_has_terminator() {
