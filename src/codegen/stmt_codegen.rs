@@ -21,13 +21,33 @@ impl<'ctx> CodeGenerator<'ctx> {
             }
         }
 
-        self.scope_manager.pop_scope();
+        self.exit_block_scope(&block.statements);
         Ok(())
+    }
+
+    pub(crate) fn exit_block_scope(&mut self, statements: &[Statement]) {
+        self.scope_manager.pop_scope();
+        for stmt in statements {
+            if let Statement::Struct(def) = stmt {
+                self.type_manager.remove_struct(&def.name);
+                self.struct_info.remove(&def.name);
+            }
+        }
     }
 
     /// 文をコンパイル
     pub fn compile_statement(&mut self, stmt: &Statement) -> YuniResult<()> {
         match stmt {
+            Statement::Struct(def) => self.process_struct_definition(def),
+            Statement::Break(span) => {
+                let ctx = self.loop_context.last().ok_or_else(|| {
+                    YuniError::Codegen(CodegenError::InvalidType {
+                        message: "ループ外の break です".into(), span: *span,
+                    })
+                })?;
+                self.builder.build_unconditional_branch(ctx.break_block)?;
+                Ok(())
+            }
             Statement::Let(let_stmt) => self.compile_let_statement(let_stmt),
             Statement::Assignment(assign) => self.compile_assignment(assign),
             Statement::Expression(expr) => {
@@ -238,7 +258,13 @@ impl<'ctx> CodeGenerator<'ctx> {
 
         // ボディをコンパイル
         self.builder.position_at_end(body_block);
-        self.compile_block(&while_stmt.body)?;
+        self.loop_context.push(super::code_generator::BreakableContext {
+            continue_block: cond_block,
+            break_block: exit_block,
+        });
+        let result = self.compile_block(&while_stmt.body);
+        self.loop_context.pop();
+        result?;
         if !self.current_block_has_terminator() {
             self.builder.build_unconditional_branch(cond_block)?;
         }
@@ -293,7 +319,13 @@ impl<'ctx> CodeGenerator<'ctx> {
 
         // ボディをコンパイル
         self.builder.position_at_end(body_block);
-        self.compile_block(&for_stmt.body)?;
+        self.loop_context.push(super::code_generator::BreakableContext {
+            continue_block: update_block,
+            break_block: exit_block,
+        });
+        let result = self.compile_block(&for_stmt.body);
+        self.loop_context.pop();
+        result?;
         if !self.current_block_has_terminator() {
             self.builder.build_unconditional_branch(update_block)?;
         }
@@ -328,11 +360,12 @@ impl<'ctx> CodeGenerator<'ctx> {
     /// エントリブロックにallocaを作成
     pub fn create_entry_block_alloca(&self, name: &str, ty: &Type) -> YuniResult<inkwell::values::PointerValue<'ctx>> {
         let builder = self.context.create_builder();
-        let function = self.current_function
+        let function = self.builder.get_insert_block().and_then(|block| block.get_parent())
+            .or(self.current_function)
             .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
-                message: "No current function".to_string()
+                message: "関数内に格納先を確保できません".into(),
             }))?;
-        
+
         let entry = function.get_first_basic_block().unwrap();
         match entry.get_first_instruction() {
             Some(first_instr) => builder.position_before(&first_instr),
@@ -356,80 +389,9 @@ impl<'ctx> CodeGenerator<'ctx> {
 
     /// フィールド代入をコンパイル
     pub fn compile_field_assignment(&mut self, field_expr: &FieldExpr, value: BasicValueEnum<'ctx>) -> YuniResult<()> {
-        // オブジェクトの式をコンパイル（ポインタを取得）
-        let object_value = self.compile_expression(&field_expr.object)?;
-        
-        // オブジェクトの型を推論
-        let object_type = self.expression_type(&field_expr.object)?;
-        
-        // 構造体名を取得
-        let struct_name = match &object_type {
-            Type::UserDefined(name) => name.clone(),
-            Type::Reference(inner, _) => {
-                if let Type::UserDefined(name) = inner.as_ref() {
-                    name.clone()
-                } else {
-                    return Err(YuniError::Codegen(CodegenError::InvalidType {
-                        message: "Field assignment on non-struct type".to_string(),
-                        span: field_expr.span,
-                    }));
-                }
-            }
-            _ => {
-                return Err(YuniError::Codegen(CodegenError::InvalidType {
-                    message: "Field assignment on non-struct type".to_string(),
-                    span: field_expr.span,
-                }));
-            }
-        };
-        
-        // 構造体情報を取得
-        let struct_info = self.struct_info.get(&struct_name)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
-                message: format!("Struct info not found for {}", struct_name),
-            }))?;
-        
-        // フィールドのインデックスを取得
-        let field_index = struct_info.get_field_index(&field_expr.field)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: format!("{}.{}", struct_name, field_expr.field),
-                span: field_expr.span,
-            }))?;
-        
-        // オブジェクトがポインタであることを確認
-        match object_value {
-            BasicValueEnum::PointerValue(ptr_val) => {
-                // GEPを使ってフィールドのポインタを取得
-                let struct_type = self.type_manager.get_struct(&struct_name)
-                    .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
-                        message: format!("Struct type not found for {}", struct_name),
-                    }))?;
-                
-                let indices = [
-                    self.context.i32_type().const_zero(),
-                    self.context.i32_type().const_int(field_index as u64, false),
-                ];
-                
-                let field_ptr = unsafe {
-                    self.builder.build_in_bounds_gep(
-                        struct_type,
-                        ptr_val,
-                        &indices,
-                        &format!("{}_ptr", field_expr.field),
-                    )?
-                };
-                
-                // フィールドに値を格納
-                self.builder.build_store(field_ptr, value)?;
-                Ok(())
-            }
-            _ => {
-                Err(YuniError::Codegen(CodegenError::InvalidType {
-                    message: "Field assignment requires a pointer to struct".to_string(),
-                    span: field_expr.span,
-                }))
-            }
-        }
+        let field_ptr = self.compile_field_reference(field_expr)?;
+        self.builder.build_store(field_ptr, value)?;
+        Ok(())
     }
 
     /// インデックス代入をコンパイル

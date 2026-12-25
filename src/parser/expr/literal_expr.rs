@@ -152,9 +152,18 @@ impl Parser {
         let start = self.current_span().start;
         self.advance(); // '[' をスキップ
         let mut elements = Vec::new();
-        
+        let mut repeat = None;
         while !self.check(&Token::RightBracket) && !self.is_at_end() {
             elements.push(self.parse_expression_internal()?);
+            if elements.len() == 1 && self.match_token(&Token::Semicolon) {
+                let Some(Token::Integer(n)) = self.current_token() else {
+                    return Err(self.error("配列の反復回数には整数が必要です".into()));
+                };
+                repeat = Some(u32::try_from(*n)
+                    .map_err(|_| self.error("配列の反復回数が範囲外です".into()))?);
+                self.advance();
+                break;
+            }
             if !self.check(&Token::RightBracket) {
                 self.expect(Token::Comma)?;
             }
@@ -164,8 +173,9 @@ impl Parser {
         let span = self.span_from(start);
         
         // 固定長配列として返す
-        Ok(Expression::Array(ArrayExpr { 
-            elements, 
+        Ok(Expression::Array(ArrayExpr {
+            repeat,
+            elements,
             span 
         }))
     }

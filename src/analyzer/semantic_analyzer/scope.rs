@@ -33,7 +33,10 @@ impl SemanticAnalyzer {
     
     pub fn exit_scope(&mut self) {
         if self.scope_stack.len() > 1 {
-            self.scope_stack.pop();
+            let scope = self.scope_stack.pop().unwrap();
+            for name in scope.types.keys() {
+                self.type_checker.types.remove(name);
+            }
         }
         self.lifetime_context.exit_scope();
     }
@@ -47,6 +50,8 @@ impl SemanticAnalyzer {
             Statement::While(s) => s.span,
             Statement::For(s) => s.span,
             Statement::Expression(e) => self.get_expression_span(e),
+            Statement::Struct(def) => def.span,
+            Statement::Break(span) => *span,
             Statement::Block(b) => b.span,
         }
     }

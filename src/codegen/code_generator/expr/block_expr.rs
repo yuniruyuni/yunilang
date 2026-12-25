@@ -17,6 +17,10 @@ impl<'ctx> CodeGenerator<'ctx> {
         // ブロック内の文を順次コンパイル
         for stmt in &block_expr.statements {
             self.compile_statement(stmt)?;
+            if self.current_block_has_terminator() {
+                self.exit_block_scope(&block_expr.statements);
+                return Ok(last_value);
+            }
         }
         
         // 最後の式がある場合はその値を返す
@@ -25,7 +29,7 @@ impl<'ctx> CodeGenerator<'ctx> {
         }
         
         // スコープを終了
-        self.scope_manager.pop_scope();
+        self.exit_block_scope(&block_expr.statements);
         
         Ok(last_value)
     }

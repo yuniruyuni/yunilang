@@ -196,9 +196,6 @@ impl<'ctx> CodeGenerator<'ctx> {
 
     /// メソッド呼び出し式をコンパイル
     pub fn compile_method_call(&mut self, method_call: &MethodCallExpr) -> YuniResult<BasicValueEnum<'ctx>> {
-        // オブジェクトの式をコンパイル
-        let object_value = self.compile_expression(&method_call.object)?;
-        
         // オブジェクトの型を推論
         let object_type = self.expression_type(&method_call.object)?;
         
@@ -245,7 +242,18 @@ impl<'ctx> CodeGenerator<'ctx> {
             }))?;
         
         // 引数を準備（最初の引数はレシーバー）
-        let mut args = vec![object_value.into()];
+        let receiver = if func.get_type().get_param_types()[0].is_pointer_type()
+            && !matches!(object_type, Type::Reference(..))
+        {
+            self.compile_reference_expr(&ReferenceExpr {
+                expr: method_call.object.clone(),
+                is_mut: false,
+                span: method_call.span,
+            })?
+        } else {
+            self.compile_expression(&method_call.object)?
+        };
+        let mut args = vec![receiver.into()];
         
         // 残りの引数をコンパイル
         for arg in &method_call.args {

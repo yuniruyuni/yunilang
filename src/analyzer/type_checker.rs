@@ -12,6 +12,8 @@ mod type_utilities;
 
 /// 型チェッカー
 pub struct TypeChecker {
+    /// 利用者の宣言で隠せる標準型。
+    prelude: std::collections::HashSet<String>,
     /// 登録された型
     pub types: HashMap<String, TypeInfo>,
     /// 登録された関数
@@ -23,6 +25,7 @@ pub struct TypeChecker {
 impl TypeChecker {
     pub fn new() -> Self {
         let mut checker = Self {
+            prelude: Default::default(),
             types: HashMap::new(),
             functions: HashMap::new(),
             methods: HashMap::new(),
@@ -30,6 +33,7 @@ impl TypeChecker {
         
         // 組み込み型を登録
         checker.register_builtin_types();
+        checker.prelude.extend(checker.types.keys().cloned());
         
         // 組み込み関数を登録
         checker.register_builtin_functions();

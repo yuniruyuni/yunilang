@@ -235,8 +235,8 @@ impl<'ctx> CodeGenerator<'ctx> {
             }))?;
         
         // メソッドの戻り値型を取得
-        if let Some(return_type) = self.function_types.get(mangled_name) {
-            Ok(return_type.clone())
+        if let Some(Type::Function(sig)) = self.function_types.get(mangled_name) {
+            Ok((*sig.return_type).clone())
         } else {
             Err(YuniError::Codegen(CodegenError::Internal {
                 message: format!("Method return type not found for '{}'", mangled_name),
@@ -333,12 +333,23 @@ impl<'ctx> CodeGenerator<'ctx> {
             }));
         }
         
-        // 最初のアームの型を取得
-        let first_arm_type = self.expression_type(&match_expr.arms[0].expr)?;
+        let ty = self.expression_type(&match_expr.expr)?;
+        let arm_type = |this: &mut Self, arm: &MatchArm| {
+            this.scope_manager.push_scope();
+            if let Pattern::Identifier(name, mutable) = &arm.pattern {
+                // 型推論では格納先を参照しない。
+                let ptr = this.context.ptr_type(inkwell::AddressSpace::default()).const_null();
+                this.scope_manager.define_variable(name.clone(), ptr, ty.clone(), *mutable);
+            }
+            let result = this.expression_type(&arm.expr);
+            this.scope_manager.pop_scope();
+            result
+        };
+        let first_arm_type = arm_type(self, &match_expr.arms[0])?;
         
         // すべてのアームが同じ型を返すことを確認
         for arm in &match_expr.arms[1..] {
-            let arm_type = self.expression_type(&arm.expr)?;
+            let arm_type = arm_type(self, arm)?;
             if arm_type != first_arm_type {
                 // 型が異なる場合はunit型として扱う
                 return Ok(Type::I32); // unit型の代わりにi32(0)を使用

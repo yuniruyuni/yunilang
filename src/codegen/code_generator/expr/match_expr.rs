@@ -12,6 +12,14 @@ impl<'ctx> CodeGenerator<'ctx> {
         // scrutinee（マッチ対象）をコンパイル
         let scrutinee_value = self.compile_expression(&match_expr.expr)?;
         
+        let scrutinee_type = self.expression_type(&match_expr.expr)?;
+        if matches!(scrutinee_type, Type::String | Type::Bool |
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 |
+            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128)
+        {
+            return self.compile_primitive_match(scrutinee_value, scrutinee_type, match_expr);
+        }
+
         // 現在の関数を取得
         let function = self.builder.get_insert_block()
             .ok_or_else(|| YuniError::Codegen(CodegenError::Internal {
@@ -41,34 +49,11 @@ impl<'ctx> CodeGenerator<'ctx> {
         let default_block = self.context.append_basic_block(function, "match_default");
         
         // scrutineeの型によって処理を分岐
-        let scrutinee_type = self.expression_type(&match_expr.expr)?;
-        
         match &scrutinee_type {
             Type::UserDefined(enum_name) => {
                 self.compile_enum_match(
                     scrutinee_value,
                     enum_name,
-                    match_expr,
-                    &arm_blocks,
-                    default_block,
-                    after_match_block,
-                    result_alloca,
-                )?;
-            }
-            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 |
-            Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 => {
-                self.compile_integer_match(
-                    scrutinee_value,
-                    match_expr,
-                    &arm_blocks,
-                    default_block,
-                    after_match_block,
-                    result_alloca,
-                )?;
-            }
-            Type::Bool => {
-                self.compile_bool_match(
-                    scrutinee_value,
                     match_expr,
                     &arm_blocks,
                     default_block,
@@ -104,7 +89,7 @@ impl<'ctx> CodeGenerator<'ctx> {
         result_alloca: inkwell::values::PointerValue<'ctx>,
     ) -> YuniResult<()> {
         // Option型の特別処理
-        if enum_name == "Option" {
+        if enum_name == "Option" && !self.type_manager.has_enum(enum_name) {
             return self.compile_option_match(
                 scrutinee_value,
                 match_expr,
@@ -116,7 +101,7 @@ impl<'ctx> CodeGenerator<'ctx> {
         }
         
         // Result型の特別処理
-        if enum_name == "Result" {
+        if enum_name == "Result" && !self.type_manager.has_enum(enum_name) {
             return self.compile_result_match(
                 scrutinee_value,
                 match_expr,

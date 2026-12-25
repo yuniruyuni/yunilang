@@ -73,7 +73,7 @@ impl<'ctx> CodeGenerator<'ctx> {
     /// 列挙型バリアントをコンパイル
     pub fn compile_enum_variant(&mut self, enum_var: &EnumVariantExpr) -> YuniResult<BasicValueEnum<'ctx>> {
         // Option型の特別処理
-        if enum_var.enum_name == "Option" {
+        if enum_var.enum_name == "Option" && !self.type_manager.has_enum(&enum_var.enum_name) {
             match enum_var.variant.as_str() {
                 "None" => {
                     // Noneは単純なnullポインタとして表現
@@ -134,7 +134,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             }
         }
         // Result型の特別処理
-        else if enum_var.enum_name == "Result" {
+        else if enum_var.enum_name == "Result" && !self.type_manager.has_enum(&enum_var.enum_name) {
             match enum_var.variant.as_str() {
                 "Ok" | "Err" => {
                     match &enum_var.fields {

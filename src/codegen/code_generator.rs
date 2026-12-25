@@ -136,11 +136,6 @@ impl<'ctx> CodeGenerator<'ctx> {
             }
         }
         
-        // main関数が存在することを確認
-        if !self.functions.contains_key("main") {
-            return Err(YuniError::Codegen(CodegenError::MissingMain));
-        }
-        
         // モジュールを検証
         if let Err(err) = self.module.verify() {
             return Err(YuniError::Codegen(CodegenError::ModuleVerification {
