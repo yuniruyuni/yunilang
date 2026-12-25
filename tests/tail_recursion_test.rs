@@ -96,6 +96,26 @@ mod tests {
     }
 
     #[test]
+    fn test_only_returned_self_call_is_tail() {
+        let ir = compile_and_check_tail_call(r#"
+            package test
+            fn descend(n: i32): i32 {
+                if n <= 0 {
+                    return 0;
+                }
+                return descend(descend(n - 1));
+            }
+            fn main() {}
+        "#).unwrap();
+
+        // 内側の呼び出しの結果はまだ引数として使われる。
+        let calls: Vec<_> = ir.lines().filter(|line| line.contains("call i32 @descend(")).collect();
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[0].contains("tail call"));
+        assert!(calls[1].contains("tail call"));
+    }
+
+    #[test]
     fn test_non_tail_recursive() {
         let source = r#"
             package test

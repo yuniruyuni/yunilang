@@ -148,6 +148,34 @@ fn main() {
     assert!(module.verify().is_ok());
 }
 
+/// 書き込み先が一時コピーではなく元の変数であり、隣の値も保たれることを確認
+#[test]
+fn test_struct_field_store_round_trip() {
+    let source = r#"
+package test
+type Pair struct { x: i32, y: i32, }
+fn updated(): i32 {
+    let mut p: Pair = Pair { x: 7i32, y: 2i32 };
+    p.y = p.x + p.y;
+    return p.y + p.x;
+}
+fn main() {}
+"#;
+    let ast = Parser::new(Lexer::new(source).collect_tokens()).parse().unwrap();
+    SemanticAnalyzer::new().analyze(&ast).unwrap();
+    let context = Context::create();
+    let mut codegen = CodeGenerator::new(&context, "test");
+    codegen.compile_program(&ast).unwrap();
+    let module = codegen.get_module();
+    module.verify().unwrap();
+    let engine = module.create_jit_execution_engine(inkwell::OptimizationLevel::None).unwrap();
+    // updated は引数なしで i32 を返し、エンジンの生存中にのみ呼び出す。
+    unsafe {
+        let updated = engine.get_function::<unsafe extern "C" fn() -> i32>("updated").unwrap();
+        assert_eq!(updated.call(), 16);
+    }
+}
+
 /// 異なる型の構造体フィールドアクセスのテスト
 #[test]
 fn test_mixed_type_struct_fields() {
