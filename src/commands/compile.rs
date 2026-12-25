@@ -64,6 +64,9 @@ pub fn compile(opts: CompileOptions) -> YuniResult<()> {
             EmitType::Obj => emit_object_file(module, &input, output, verbose),
             EmitType::Asm => emit_assembly(module, &input, output, verbose),
             EmitType::Executable => {
+                if module.get_function("main").is_none() {
+                    return Err(crate::error::CodegenError::MissingMain.into());
+                }
                 super::executable::emit_executable(module, &input, output, opt_level, keep_temps, verbose)
             }
         }

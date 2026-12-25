@@ -7,6 +7,8 @@ use super::{Expression, Pattern, Span, Type};
 /// 文
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Statement {
+    Struct(super::StructDef),
+    Break(Span),
     Let(LetStatement),
     Assignment(AssignStatement),
     Return(ReturnStatement),

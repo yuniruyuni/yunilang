@@ -20,13 +20,11 @@ impl SemanticAnalyzer {
         
         // 最初のarmの型を基準とする
         let first_arm = &match_expr.arms[0];
-        self.analyze_pattern(&first_arm.pattern, &expr_type)?;
-        let expected_type = self.analyze_expression(&first_arm.expr)?;
+        let expected_type = self.analyze_match_arm(first_arm, &expr_type)?;
         
         // 残りのarmの型を確認
         for arm in &match_expr.arms[1..] {
-            self.analyze_pattern(&arm.pattern, &expr_type)?;
-            let arm_type = self.analyze_expression(&arm.expr)?;
+            let arm_type = self.analyze_match_arm(arm, &expr_type)?;
             if !self.type_checker.types_compatible(&expected_type, &arm_type) {
                 return Err(AnalysisError::TypeMismatch {
                     expected: format!("{:?}", expected_type),
@@ -42,6 +40,26 @@ impl SemanticAnalyzer {
         Ok(expected_type)
     }
     
+    fn analyze_match_arm(&mut self, arm: &MatchArm, ty: &Type) -> AnalysisResult<Type> {
+        self.enter_scope();
+        let result = (|| {
+            self.analyze_pattern(&arm.pattern, ty)?;
+            if let Some(guard) = &arm.guard {
+                let found = self.analyze_expression(guard)?;
+                if found != Type::Bool {
+                    return Err(AnalysisError::TypeMismatch {
+                        expected: "bool".into(),
+                        found: format!("{found:?}"),
+                        span: guard.span(),
+                    });
+                }
+            }
+            self.analyze_expression(&arm.expr)
+        })();
+        self.exit_scope();
+        result
+    }
+
     /// enum variant式の解析
     pub fn analyze_enum_variant_expression(&mut self, enum_variant: &EnumVariantExpr) -> AnalysisResult<Type> {
         // enum型が定義されているかチェック（借用を避けるためにクローンする）
@@ -284,7 +302,7 @@ impl SemanticAnalyzer {
     /// match式の網羅性をチェック
     pub fn check_match_exhaustiveness(&self, match_expr: &MatchExpr, expr_type: &Type) -> AnalysisResult<()> {
         // ワイルドカードパターンまたは識別子パターンがある場合は網羅的
-        for arm in &match_expr.arms {
+        for arm in match_expr.arms.iter().filter(|arm| arm.guard.is_none()) {
             match &arm.pattern {
                 Pattern::Wildcard => return Ok(()),
                 Pattern::Identifier(_, _) => return Ok(()),
@@ -299,7 +317,7 @@ impl SemanticAnalyzer {
                 let mut has_true = false;
                 let mut has_false = false;
                 
-                for arm in &match_expr.arms {
+                for arm in match_expr.arms.iter().filter(|arm| arm.guard.is_none()) {
                     if let Pattern::Literal(LiteralPattern::Bool(value)) = &arm.pattern {
                         if *value {
                             has_true = true;
@@ -322,7 +340,7 @@ impl SemanticAnalyzer {
                         use std::collections::HashSet;
                         let mut covered_variants = HashSet::new();
                         
-                        for arm in &match_expr.arms {
+                        for arm in match_expr.arms.iter().filter(|arm| arm.guard.is_none()) {
                             if let Pattern::EnumVariant { enum_name, variant, .. } = &arm.pattern {
                                 if enum_name == type_name {
                                     covered_variants.insert(variant.clone());

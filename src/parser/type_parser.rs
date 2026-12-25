@@ -163,6 +163,8 @@ impl Parser {
                 if self.check(&Token::Lt) {
                     let type_args = self.parse_type_arguments()?;
                     Ok(Type::Generic(name, type_args))
+                } else if self.type_params.contains(&name) {
+                    Ok(Type::Variable(name))
                 } else {
                     Ok(Type::UserDefined(name))
                 }
@@ -178,8 +180,9 @@ impl Parser {
         self.expect(Token::Lt)?;
 
         while !self.check(&Token::Gt) && !self.is_at_end() {
-            let name = self.expect_identifier()?;
             let span = self.current_span();
+            let name = self.expect_identifier()?;
+            self.type_params.push(name.clone());
             
             params.push(TypeParam {
                 name,

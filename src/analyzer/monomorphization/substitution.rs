@@ -142,6 +142,14 @@ impl Monomorphizer {
                     span: for_stmt.span,
                 }))
             }
+            Statement::Break(_) => Ok(stmt.clone()),
+            Statement::Struct(def) => {
+                let mut def = def.clone();
+                for field in &mut def.fields {
+                    field.ty = self.substitute_type(&field.ty, type_map);
+                }
+                Ok(Statement::Struct(def))
+            }
             Statement::Block(block) => {
                 Ok(Statement::Block(self.substitute_block(block, type_map)?))
             }
@@ -289,6 +297,7 @@ impl Monomorphizer {
                     new_elements.push(self.substitute_expr(elem, type_map)?);
                 }
                 Ok(Expression::Array(ArrayExpr {
+                    repeat: array.repeat,
                     elements: new_elements,
                     span: array.span,
                 }))

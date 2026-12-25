@@ -230,6 +230,9 @@ pub enum EnumVariantFields {
 /// 配列式
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArrayExpr {
+    /// [式; 回数] の式は一度だけ評価する。
+    #[serde(default)]
+    pub repeat: Option<u32>,
     pub elements: Vec<Expression>,
     pub span: Span,
 }

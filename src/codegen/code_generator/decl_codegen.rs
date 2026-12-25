@@ -18,7 +18,7 @@ impl<'ctx> CodeGenerator<'ctx> {
     }
 
     /// 構造体定義を処理
-    fn process_struct_definition(&mut self, struct_def: &StructDef) -> YuniResult<()> {
+    pub(crate) fn process_struct_definition(&mut self, struct_def: &StructDef) -> YuniResult<()> {
         // フィールドの型を収集
         let field_types: Vec<_> = struct_def.fields.iter()
             .map(|field| self.type_manager.ast_type_to_llvm(&field.ty))
@@ -146,8 +146,11 @@ impl<'ctx> CodeGenerator<'ctx> {
             );
         }
         
-        // 関数本体をコンパイル
-        self.compile_block(&func_decl.body)?;
+        // 解析と生成で同じ AST を使い、呼び出しのアドレスを関数外に持ち越さない。
+        self.tail_context.analyze_function(func_decl);
+        let result = self.compile_block(&func_decl.body);
+        self.tail_context.tail_calls.clear();
+        result?;
         
         // 明示的なreturnがない場合の処理
         if !self.current_block_has_terminator() {
@@ -189,31 +192,18 @@ impl<'ctx> CodeGenerator<'ctx> {
         
         // レシーバーを処理
         let receiver_param = fn_value.get_nth_param(0).unwrap();
-        receiver_param.set_name("self");
-        
-        // レシーバーの型をチェック
-        if matches!(&method_decl.receiver.ty, Type::Reference(_, _)) {
-            // 参照レシーバーはそのまま使用
-            self.scope_manager.define_variable(
-                "self".to_string(),
-                receiver_param.into_pointer_value(),
-                method_decl.receiver.ty.clone(),
-                false,
-            );
-        } else {
-            // 所有権レシーバーはアロケート
-            let self_type = self.type_manager.ast_type_to_llvm(&method_decl.receiver.ty)?;
-            let alloca = self.builder.build_alloca(self_type, "self")?;
-            self.builder.build_store(alloca, receiver_param)?;
-            
-            self.scope_manager.define_variable(
-                "self".to_string(),
-                alloca,
-                method_decl.receiver.ty.clone(),
-                false,
-            );
-        }
-        
+        let name = method_decl.receiver.name.as_deref().unwrap_or("self");
+        receiver_param.set_name(name);
+        // 参照も通常の引数と同じく格納先を登録し、識別子のロードで参照を得る。
+        let slot = self.builder.build_alloca(receiver_param.get_type(), name)?;
+        self.builder.build_store(slot, receiver_param)?;
+        self.scope_manager.define_variable(
+            name.to_owned(),
+            slot,
+            method_decl.receiver.ty.clone(),
+            method_decl.receiver.is_mut,
+        );
+
         // その他のパラメータを処理
         for (i, param) in method_decl.params.iter().enumerate() {
             let param_value = fn_value.get_nth_param((i + 1) as u32).unwrap();

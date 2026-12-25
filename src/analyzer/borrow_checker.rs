@@ -206,6 +206,12 @@ impl<'a> BorrowChecker<'a> {
             self.handle_move(value)?;
         }
         
+        // 右辺でムーブしても、変数全体への書き込みが完了すれば再初期化される。
+        if let Expression::Identifier(id) = target {
+            if let Some(symbol) = self.current_scope.lookup_mut(&id.name) {
+                symbol.is_moved = false;
+            }
+        }
         Ok(())
     }
 
@@ -447,6 +453,7 @@ impl<'a> BorrowChecker<'a> {
                     self.check_statement(stmt)?;
                 }
             }
+            Statement::Break(_) | Statement::Struct(_) => {}
             Statement::Block(block) => {
                 for stmt in &block.statements {
                     self.check_statement(stmt)?;

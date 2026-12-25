@@ -9,6 +9,18 @@ impl Parser {
     /// 文を解析（内部実装）
     pub(super) fn parse_statement_internal(&mut self) -> ParseResult<Statement> {
         match self.current_token() {
+            Some(Token::Struct) => {
+                let count = self.type_params.len();
+                let def = self.parse_struct_def();
+                self.type_params.truncate(count);
+                Ok(Statement::Struct(def?))
+            }
+            Some(Token::Break) => {
+                let start = self.current_span().start;
+                self.advance();
+                self.expect(Token::Semicolon)?;
+                Ok(Statement::Break(self.span_from(start)))
+            }
             Some(Token::Let) => Ok(Statement::Let(self.parse_let_statement()?)),
             Some(Token::Return) => Ok(Statement::Return(self.parse_return_statement()?)),
             Some(Token::If) => Ok(Statement::If(self.parse_if_statement()?)),
@@ -144,6 +156,16 @@ impl Parser {
     fn parse_for_statement(&mut self) -> ParseResult<ForStatement> {
         let start = self.current_span().start;
         self.expect(Token::For)?;
+        if self.check(&Token::LeftBrace) {
+            let body = self.parse_block()?;
+            return Ok(ForStatement {
+                init: None,
+                condition: None,
+                update: None,
+                body,
+                span: self.span_from(start),
+            });
+        }
 
         // 初期化部
         let init = if self.check(&Token::Semicolon) {
@@ -185,7 +207,18 @@ impl Parser {
         let update = if self.check(&Token::LeftBrace) {
             None
         } else {
-            Some(self.parse_expression_internal()?)
+            let target = self.parse_expression_internal()?;
+            if self.match_token(&Token::Assign) {
+                let value = self.parse_expression_internal()?;
+                let span = Span::new(target.span().start, value.span().end);
+                Some(Expression::Assignment(AssignmentExpr {
+                    target: Box::new(target),
+                    value: Box::new(value),
+                    span,
+                }))
+            } else {
+                Some(target)
+            }
         };
 
         // 本体

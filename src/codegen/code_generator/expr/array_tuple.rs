@@ -28,7 +28,8 @@ impl<'ctx> CodeGenerator<'ctx> {
         let element_type = compiled_elements[0].get_type();
         
         // 配列をヒープに割り当て（動的配列として実装）
-        let array_size = self.context.i64_type().const_int(array.elements.len() as u64, false);
+        let len = array.repeat.map(u64::from).unwrap_or(array.elements.len() as u64);
+        let array_size = self.context.i64_type().const_int(len, false);
         let element_size = element_type.size_of().unwrap();
         let total_size = self.builder.build_int_mul(array_size, element_size, "array_total_size")?;
         
@@ -55,6 +56,34 @@ impl<'ctx> CodeGenerator<'ctx> {
             element_type.ptr_type(AddressSpace::default()),
             "typed_array_ptr"
         )?;
+
+        // 反復回数に比例して構文木や命令数を増やさず、初期値を複製する。
+        if array.repeat.is_some() {
+            let entry = self.builder.get_insert_block().unwrap();
+            let function = entry.get_parent().unwrap();
+            let test = self.context.append_basic_block(function, "repeat.test");
+            let body = self.context.append_basic_block(function, "repeat.body");
+            let end = self.context.append_basic_block(function, "repeat.end");
+            self.builder.build_unconditional_branch(test)?;
+            self.builder.position_at_end(test);
+            let i64_ty = self.context.i64_type();
+            let phi = self.builder.build_phi(i64_ty, "index")?;
+            let index = phi.as_basic_value().into_int_value();
+            let more = self.builder.build_int_compare(
+                inkwell::IntPredicate::ULT, index, array_size, "more",
+            )?;
+            self.builder.build_conditional_branch(more, body, end)?;
+            self.builder.position_at_end(body);
+            let ptr = unsafe {
+                self.builder.build_gep(element_type, typed_array_ptr, &[index], "element")?
+            };
+            self.builder.build_store(ptr, compiled_elements[0])?;
+            let next = self.builder.build_int_add(index, i64_ty.const_int(1, false), "next")?;
+            self.builder.build_unconditional_branch(test)?;
+            phi.add_incoming(&[(&i64_ty.const_zero(), entry), (&next, body)]);
+            self.builder.position_at_end(end);
+            return Ok(typed_array_ptr.into());
+        }
 
         // 各要素を配列にコピー
         for (i, element_value) in compiled_elements.into_iter().enumerate() {
@@ -203,7 +232,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             }
             Expression::Field(field_expr) => {
                 // フィールドアクセスへの代入
-                self.compile_field_assignment_expr(field_expr, value)?;
+                self.compile_field_assignment(field_expr, value)?;
             }
             Expression::Index(index_expr) => {
                 // インデックスアクセスへの代入
@@ -223,74 +252,6 @@ impl<'ctx> CodeGenerator<'ctx> {
         
         // 代入式は代入された値を返す（Rustと同様）
         Ok(value)
-    }
-    
-    /// フィールドへの代入式をコンパイル（ヘルパー）
-    fn compile_field_assignment_expr(&mut self, field_expr: &FieldExpr, value: BasicValueEnum<'ctx>) -> YuniResult<()> {
-        // オブジェクトのアドレスを取得
-        let object_ptr = match field_expr.object.as_ref() {
-            Expression::Identifier(id) => {
-                let symbol = self.scope_manager.lookup(&id.name)
-                    .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                        name: id.name.clone(),
-                        span: id.span,
-                    }))?;
-                symbol.ptr
-            }
-            _ => {
-                return Err(YuniError::Codegen(CodegenError::Unimplemented {
-                    feature: "ネストしたフィールドアクセスへの代入はまだ実装されていません".to_string(),
-                    span: field_expr.span,
-                }));
-            }
-        };
-        
-        // 構造体情報を取得
-        let struct_name = match field_expr.object.as_ref() {
-            Expression::Identifier(id) => {
-                let symbol = self.scope_manager.lookup(&id.name).unwrap();
-                match &symbol.ty {
-                    Type::UserDefined(name) => name.clone(),
-                    _ => return Err(YuniError::Codegen(CodegenError::InvalidType {
-                        message: "構造体型ではありません".to_string(),
-                        span: field_expr.span,
-                    })),
-                }
-            }
-            _ => unreachable!(),
-        };
-        
-        let struct_info = self.struct_info.get(&struct_name)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: struct_name.clone(),
-                span: field_expr.span,
-            }))?;
-        
-        let field_index = struct_info.field_indices.get(&field_expr.field)
-            .ok_or_else(|| YuniError::Codegen(CodegenError::Undefined {
-                name: format!("{}.{}", struct_name, field_expr.field),
-                span: field_expr.span,
-            }))?;
-        
-        // フィールドポインタを取得
-        let struct_ty = Type::UserDefined(struct_name.clone());
-        let llvm_struct_type = self.type_manager.ast_type_to_llvm(&struct_ty)?;
-        let struct_type = match llvm_struct_type {
-            BasicTypeEnum::StructType(st) => st,
-            _ => return Err(YuniError::Codegen(CodegenError::Internal {
-                message: format!("構造体型 {} が見つかりません", struct_name),
-            })),
-        };
-        
-        let field_ptr = self.builder.build_struct_gep(
-            struct_type,
-            object_ptr,
-            *field_index,
-            &format!("{}_field_{}", struct_name, field_expr.field)
-        )?;
-        
-        self.builder.build_store(field_ptr, value)?;
-        Ok(())
     }
     
     /// インデックスへの代入式をコンパイル（ヘルパー）

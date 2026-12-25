@@ -25,9 +25,23 @@ impl TailContext {
         self.current_function = Some(func.name.clone());
         self.tail_calls.clear();
         
-        // 関数本体の最後の文を解析
-        if let Some(last_stmt) = func.body.statements.last() {
-            self.analyze_statement_tail_position(last_stmt, true);
+        self.analyze_block(&func.body, true);
+    }
+
+    fn analyze_block(&mut self, block: &Block, is_tail: bool) {
+        // 最後の文以外でも、明示的な return は末尾位置を作る。
+        for (i, stmt) in block.statements.iter().enumerate() {
+            self.analyze_statement_tail_position(stmt, is_tail && i + 1 == block.statements.len());
+        }
+    }
+
+    fn analyze_if(&mut self, stmt: &IfStatement, is_tail: bool) {
+        self.analyze_expression_tail_position(&stmt.condition, false);
+        self.analyze_block(&stmt.then_branch, is_tail);
+        match &stmt.else_branch {
+            Some(ElseBranch::Block(block)) => self.analyze_block(block, is_tail),
+            Some(ElseBranch::If(nested)) => self.analyze_if(nested, is_tail),
+            None => {}
         }
     }
 
@@ -44,37 +58,10 @@ impl TailContext {
                 // 式文が関数の最後の文の場合、末尾位置
                 self.analyze_expression_tail_position(expr, is_tail);
             }
-            Statement::If(if_stmt) => {
-                // 条件式は末尾位置ではない
-                self.analyze_expression_tail_position(&if_stmt.condition, false);
-                
-                // if文の各ブランチの最後が末尾位置
-                if let Some(last_then) = if_stmt.then_branch.statements.last() {
-                    self.analyze_statement_tail_position(last_then, is_tail);
-                }
-                
-                if let Some(else_branch) = &if_stmt.else_branch {
-                    match else_branch {
-                        ElseBranch::Block(block) => {
-                            if let Some(last_else) = block.statements.last() {
-                                self.analyze_statement_tail_position(last_else, is_tail);
-                            }
-                        }
-                        ElseBranch::If(nested_if) => {
-                            self.analyze_statement_tail_position(
-                                &Statement::If((**nested_if).clone()),
-                                is_tail
-                            );
-                        }
-                    }
-                }
-            }
-            Statement::Block(block) => {
-                // ブロックの最後の文が末尾位置
-                if let Some(last) = block.statements.last() {
-                    self.analyze_statement_tail_position(last, is_tail);
-                }
-            }
+            Statement::If(stmt) => self.analyze_if(stmt, is_tail),
+            Statement::Block(block) => self.analyze_block(block, is_tail),
+            Statement::While(stmt) => self.analyze_block(&stmt.body, false),
+            Statement::For(stmt) => self.analyze_block(&stmt.body, false),
             _ => {
                 // その他の文（変数宣言など）は末尾位置を含まない
             }

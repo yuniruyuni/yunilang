@@ -115,6 +115,7 @@ impl Monomorphizer {
                     span: for_stmt.span,
                 }))
             }
+            Statement::Break(_) | Statement::Struct(_) => Ok(stmt.clone()),
             Statement::Block(block) => {
                 Ok(Statement::Block(self.replace_calls_in_block(block)?))
             }
@@ -276,6 +277,7 @@ impl Monomorphizer {
                     new_elements.push(self.replace_calls_in_expr(elem)?);
                 }
                 Ok(Expression::Array(ArrayExpr {
+                    repeat: array.repeat,
                     elements: new_elements,
                     span: array.span,
                 }))
